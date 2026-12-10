@@ -1,54 +1,50 @@
 #!/usr/bin/env bash
-# Deploys the whole service: the CloudFormation stack (buckets, API, CloudFront), then the viewer page.
+# Deploys the whole service: the CloudFormation stack (file bucket, secret, Lambda + Function URL), then the code
+# (API + built viewer page) straight into the Lambda. No artifacts bucket, no CDN.
 #
-#   scripts/deploy.sh                        # first deploy, on the CloudFront address
-#   CUSTOM_DOMAIN=files.wootz.work CERT_ARN=arn:aws:acm:us-east-1:... scripts/deploy.sh
+#   scripts/deploy.sh
 #
-# Settings (environment): STACK (wootz-files), REGION (ap-south-1), FRAME_ANCESTORS, EMAIL_DOMAINS.
+# Settings (environment): STACK (wootz-files), REGION (ap-south-1), FRAME_ANCESTORS, EMAIL_DOMAINS, MAX_CONCURRENCY.
 set -euo pipefail
 export AWS_PAGER=""
 
 STACK="${STACK:-wootz-files}"
 REGION="${REGION:-ap-south-1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
-ARTIFACTS="${STACK}-artifacts-${ACCOUNT}"
 
 echo "== tests"
 (cd "$ROOT/service" && npm test --silent)
 
-echo "== artifacts bucket $ARTIFACTS"
-if ! aws s3api head-bucket --bucket "$ARTIFACTS" 2>/dev/null; then
-  aws s3api create-bucket --bucket "$ARTIFACTS" --region "$REGION" --create-bucket-configuration LocationConstraint="$REGION" >/dev/null
-  aws s3api put-public-access-block --bucket "$ARTIFACTS" \
-    --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-fi
-
-echo "== package and deploy stack $STACK"
-PACKAGED="$(mktemp -t wootz-files-packaged).yaml"
-aws cloudformation package --region "$REGION" --template-file "$ROOT/infra/template.yaml" \
-  --s3-bucket "$ARTIFACTS" --s3-prefix "$STACK" --output-template-file "$PACKAGED" >/dev/null
-
+echo "== stack $STACK"
 PARAMS=(ServiceName="$STACK")
 [[ -n "${FRAME_ANCESTORS:-}" ]] && PARAMS+=(FrameAncestors="$FRAME_ANCESTORS")
 [[ -n "${EMAIL_DOMAINS:-}" ]] && PARAMS+=(AllowedEmailDomains="$EMAIL_DOMAINS")
-[[ -n "${CUSTOM_DOMAIN:-}" ]] && PARAMS+=(CustomDomain="$CUSTOM_DOMAIN")
-[[ -n "${CERT_ARN:-}" ]] && PARAMS+=(CertificateArn="$CERT_ARN")
-
-aws cloudformation deploy --region "$REGION" --stack-name "$STACK" --template-file "$PACKAGED" \
+[[ -n "${MAX_CONCURRENCY:-}" ]] && PARAMS+=(MaxConcurrency="$MAX_CONCURRENCY")
+aws cloudformation deploy --region "$REGION" --stack-name "$STACK" --template-file "$ROOT/infra/template.yaml" \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides "${PARAMS[@]}"
 
 output() { aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
-SITE_BUCKET="$(output SiteBucket)"
-DIST_ID="$(output DistributionId)"
+FUNCTION="$(output ApiFunction)"
 BASE_URL="$(output PublicBaseUrl)"
 
-echo "== viewer page → s3://$SITE_BUCKET"
+echo "== package (API + viewer page)"
 (cd "$ROOT/web" && npm ci --silent --no-audit --no-fund && npm run build --silent)
-# The page and script change with each deploy; pdf.js files are versioned by the package and can be cached long.
-aws s3 sync "$ROOT/web/dist/vendor" "s3://$SITE_BUCKET/vendor" --delete --cache-control "public, max-age=604800"
-aws s3 sync "$ROOT/web/dist" "s3://$SITE_BUCKET" --delete --exclude "vendor/*" --cache-control "no-cache"
-aws cloudfront create-invalidation --distribution-id "$DIST_ID" --paths "/view.html" "/viewer.js" "/viewer.css" "/" >/dev/null
+BUILD="$(mktemp -d -t wootz-files-build)"
+trap 'rm -rf "$BUILD"' EXIT
+mkdir -p "$BUILD/pkg/site"
+cp "$ROOT"/service/src/*.mjs "$BUILD/pkg/"
+cp -R "$ROOT/web/dist/." "$BUILD/pkg/site/"
+# AWS SDK v3 comes with the Lambda runtime, so the package is our own code and the page only.
+(cd "$BUILD/pkg" && zip -qr -X "$BUILD/function.zip" .)
+ls -lh "$BUILD/function.zip" | awk '{print "   " $5}'
+
+echo "== upload code → $FUNCTION"
+aws lambda update-function-code --region "$REGION" --function-name "$FUNCTION" \
+  --zip-file "fileb://$BUILD/function.zip" --publish >/dev/null
+aws lambda wait function-updated-v2 --region "$REGION" --function-name "$FUNCTION"
+
+echo "== check"
+curl -fsS -o /dev/null -w "   view.html %{http_code}\n" "$BASE_URL/view.html"
 
 echo
 echo "Done: $BASE_URL"

@@ -58,11 +58,11 @@ files/<app>/<fileId>/preview.pdf      Word/Excel converted to PDF (phase 2)
 
 One CloudFormation stack (`infra/template.yaml`), region ap-south-1:
 
-- S3 files bucket (private) and S3 site bucket (viewer page), both read through CloudFront only.
-- Lambda (Node 22) behind an API Gateway HTTP API, served under `/api/*` on the same CloudFront domain.
+- S3 files bucket (private; files are read with 60-second presigned links).
+- One Lambda (Node 22) on a Function URL that serves the viewer page and `/api/*` from the same origin, and sets
+  the security headers (CSP with `frame-ancestors`, HSTS, nosniff). Reserved concurrency caps cost.
 - Secrets Manager secret with the signing key and one secret per app.
-- CloudFront with HTTPS, security headers and `frame-ancestors`. Custom domain `files.wootz.work` later (ACM
-  certificate in us-east-1 plus a CNAME at GoDaddy).
+- Later, only if needed: CloudFront (+ WAF) in front for a custom domain such as `files.wootz.work`.
 
 ## Phases
 

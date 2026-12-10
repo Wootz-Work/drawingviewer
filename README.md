@@ -7,7 +7,7 @@ for the design.
 ```
 service/   API (Lambda): tickets, sessions, 60-second S3 links, uploads      npm test
 web/       viewer page (PDF via pdf.js, images); npm run build → web/dist
-infra/     CloudFormation: buckets, Lambda + HTTP API, CloudFront, secret
+infra/     CloudFormation: file bucket, one Lambda (page + API) on a Function URL, secret
 scripts/   deploy.sh · add-app.sh · upload-file.mjs · dev-server.mjs
 drawing-viewer.html   the older GitHub Pages viewer (unchanged)
 ```
@@ -23,13 +23,19 @@ node scripts/dev-server.mjs ~/folder-with-pdfs-and-images
 ## Deploy
 
 ```bash
-scripts/deploy.sh                       # stack "wootz-files" in ap-south-1, on the CloudFront address
+scripts/deploy.sh                       # stack "wootz-files" in ap-south-1; prints the address (…lambda-url…on.aws)
 scripts/add-app.sh wootz-browser        # prints the app secret once
 ```
 
-Custom domain later: request an ACM certificate for `files.wootz.work` in **us-east-1**, add its validation CNAME and
-a CNAME `files` → the CloudFront domain at GoDaddy, then
-`CUSTOM_DOMAIN=files.wootz.work CERT_ARN=<arn> scripts/deploy.sh`.
+Lean setup: one S3 bucket for files, one Lambda that serves both the viewer page and `/api/*` from its Function URL
+(so page and API share one origin), and one secret. The deploy script uploads the code straight into the Lambda, so
+there is no artifacts bucket, site bucket, API Gateway or CloudFront. The Lambda sets the page's security headers
+(CSP with `frame-ancestors` = the Glide app, HSTS, nosniff, no-referrer) itself.
+
+Settings: `FRAME_ANCESTORS` (Glide app origin), `EMAIL_DOMAINS`, `MAX_CONCURRENCY` (default 20, caps cost).
+
+Custom domain (e.g. `files.wootz.work`) is not possible on a Function URL directly; it needs CloudFront in front
+(certificate in us-east-1 + CNAME at GoDaddy). Add that later only if the `on.aws` address is a problem.
 
 ## Glide setup (opening a file)
 
@@ -76,5 +82,6 @@ FILES_URL=<base> FILES_APP_SECRET=<app secret> node scripts/upload-file.mjs you@
   time. Making tickets single-use needs a small DynamoDB table (planned if needed).
 - **No download / copy / print is a deterrent only.** Screenshots, phone cameras and dev tools cannot be stopped.
   The real controls are the short links, per-user logs and the per-open Download permission.
-- **Abuse / cost:** API Gateway has one global throttle (20 rps) and its execute-api URL is reachable directly.
-  Recommended before wide rollout: AWS WAF on CloudFront with a rate rule, and disable the default execute-api endpoint.
+- **Abuse / cost:** the Function URL is public; the only throttle is the Lambda's reserved concurrency (20 at once),
+  which caps cost but lets a flood crowd out real users. If that becomes a concern, put CloudFront + AWS WAF (rate rule)
+  in front.
