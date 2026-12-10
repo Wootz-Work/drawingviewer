@@ -32,7 +32,7 @@ Lean setup: one S3 bucket for files, one Lambda that serves both the viewer page
 there is no artifacts bucket, site bucket, API Gateway or CloudFront. The Lambda sets the page's security headers
 (CSP with `frame-ancestors` = the Glide app, HSTS, nosniff, no-referrer) itself.
 
-Settings: `FRAME_ANCESTORS` (Glide app origin), `EMAIL_DOMAINS`, `MAX_CONCURRENCY` (default 20, caps cost).
+Settings: `FRAME_ANCESTORS` (Glide app origin), `EMAIL_DOMAINS`, `MAX_CONCURRENCY` (default 30, caps cost).
 
 Custom domain (e.g. `files.wootz.work`) is not possible on a Function URL directly; it needs CloudFront in front
 (certificate in us-east-1 + CNAME at GoDaddy). Add that later only if the `on.aws` address is a problem.
@@ -82,6 +82,6 @@ FILES_URL=<base> FILES_APP_SECRET=<app secret> node scripts/upload-file.mjs you@
   time. Making tickets single-use needs a small DynamoDB table (planned if needed).
 - **No download / copy / print is a deterrent only.** Screenshots, phone cameras and dev tools cannot be stopped.
   The real controls are the short links, per-user logs and the per-open Download permission.
-- **Abuse / cost:** the Function URL is public; the only throttle is the Lambda's reserved concurrency (20 at once),
+- **Abuse / cost:** the Function URL is public; the only throttle is the Lambda's reserved concurrency (30 at once),
   which caps cost but lets a flood crowd out real users. If that becomes a concern, put CloudFront + AWS WAF (rate rule)
   in front.

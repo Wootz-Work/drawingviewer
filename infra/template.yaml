@@ -10,7 +10,7 @@ Parameters:
     AllowedPattern: '^[a-z0-9-]{3,30}$'
   FrameAncestors:
     Type: String
-    Default: https://wootz-browser.glide.page
+    Default: https://wootz-browser.glide.page https://go.glideapps.com
     Description: Space-separated origins allowed to show the viewer in a frame (the Glide app's address).
   AllowedEmailDomains:
     Type: String
@@ -18,7 +18,7 @@ Parameters:
     Description: Comma-separated email domains whose users may view files.
   MaxConcurrency:
     Type: Number
-    Default: 20
+    Default: 30
     MinValue: 1
     Description: Most requests handled at once (caps cost if someone floods the address).
 
