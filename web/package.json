@@ -1,0 +1,12 @@
+{
+  "name": "wootz-files-web",
+  "private": true,
+  "type": "module",
+  "description": "The viewer page. `npm run build` copies the page and pdf.js into dist/ for upload to the site bucket.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.5.438"
+  }
+}

@@ -1,0 +1,330 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Wootz file service: private file bucket, viewer page, ticket/session API (Lambda + HTTP API), all behind one
+  CloudFront distribution. Deploy with scripts/deploy.sh.
+
+Parameters:
+  ServiceName:
+    Type: String
+    Default: wootz-files
+    AllowedPattern: '^[a-z0-9-]{3,30}$'
+  FrameAncestors:
+    Type: String
+    Default: https://wootz-browser.glide.page
+    Description: Space-separated origins allowed to show the viewer in a frame (the Glide app's address).
+  AllowedEmailDomains:
+    Type: String
+    Default: wootz.work
+    Description: Comma-separated email domains whose users may view files.
+  CustomDomain:
+    Type: String
+    Default: ''
+    Description: Optional, e.g. files.wootz.work. Needs CertificateArn (ACM, us-east-1) and a CNAME at the DNS host.
+  CertificateArn:
+    Type: String
+    Default: ''
+
+Conditions:
+  HasCustomDomain: !And [!Not [!Equals [!Ref CustomDomain, '']], !Not [!Equals [!Ref CertificateArn, '']]]
+
+Resources:
+  # ── storage ────────────────────────────────────────────────────────────────
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      # Fixed name: the viewer's Content-Security-Policy names it without depending on this resource.
+      BucketName: !Sub '${ServiceName}-${AWS::AccountId}'
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: tidy
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+            NoncurrentVersionExpiration: { NoncurrentDays: 90 }
+      # The viewer page fetches files with short-lived links; only our own page may read the response.
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, HEAD]
+            AllowedOrigins:
+              - !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${Distribution.DomainName}']
+            AllowedHeaders: ['*']
+            MaxAge: 600
+          # Uploads (phase 3 uploader page, and scripts) send PUT with Content-Type and If-None-Match (create-only).
+          - AllowedMethods: [PUT]
+            AllowedOrigins:
+              - !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${Distribution.DomainName}']
+            AllowedHeaders: [content-type, if-none-match]
+            MaxAge: 600
+
+  FilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FilesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt FilesBucket.Arn, !Sub '${FilesBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${ServiceName}-site-${AWS::AccountId}'
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontReadsSite
+            Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt SiteBucket.Arn, !Sub '${SiteBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  # ── secrets ────────────────────────────────────────────────────────────────
+  # { "signingKey": "...", "apps": { "<app>": "<secret>" } }. Apps are added with scripts/add-app.sh.
+  ServiceSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ServiceName}/service'
+      Description: Token signing key and per-app secrets of the Wootz file service.
+      GenerateSecretString:
+        SecretStringTemplate: '{"apps":{}}'
+        GenerateStringKey: signingKey
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  # ── API ────────────────────────────────────────────────────────────────────
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: files
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:GetObjectTagging, s3:PutObjectTagging]
+                Resource: !Sub '${FilesBucket.Arn}/files/*'
+              # Without ListBucket, S3 answers 403 instead of 404 for a missing file.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt FilesBucket.Arn
+                Condition: { StringLike: { 's3:prefix': ['files/*'] } }
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ServiceSecret
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ServiceName}-api'
+      RetentionInDays: 365
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogGroup
+    Properties:
+      FunctionName: !Sub '${ServiceName}-api'
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      Handler: handler.handler
+      Code: ../service/src
+      MemorySize: 256
+      Timeout: 10
+      Role: !GetAtt ApiRole.Arn
+      Environment:
+        Variables:
+          FILES_BUCKET: !Ref FilesBucket
+          SECRET_ARN: !Ref ServiceSecret
+          PUBLIC_BASE_URL: !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${Distribution.DomainName}']
+          ALLOWED_EMAIL_DOMAINS: !Ref AllowedEmailDomains
+
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${ServiceName}-api'
+      ProtocolType: HTTP
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt ApiFunction.Arn
+      PayloadFormatVersion: '2.0'
+
+  HttpApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: 'POST /api/{proxy+}'
+      Target: !Sub 'integrations/${HttpApiIntegration}'
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  HttpApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*'
+
+  # ── delivery ───────────────────────────────────────────────────────────────
+  SiteOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${ServiceName}-site'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ViewerHeaders:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${ServiceName}-viewer-headers'
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Join
+              - '; '
+              - - "default-src 'none'"
+                - "script-src 'self' 'wasm-unsafe-eval'"
+                - "style-src 'self' 'unsafe-inline'"
+                - "img-src 'self' data: blob:"
+                - "font-src 'self' data:"
+                - "worker-src 'self' blob:"
+                - !Sub "connect-src 'self' https://${ServiceName}-${AWS::AccountId}.s3.${AWS::Region}.amazonaws.com"
+                - !Sub 'frame-ancestors ${FrameAncestors}'
+                - "base-uri 'none'"
+                - "form-action 'none'"
+          StrictTransportSecurity:
+            Override: true
+            AccessControlMaxAgeSec: 63072000
+            IncludeSubdomains: true
+          ContentTypeOptions: { Override: true }
+          ReferrerPolicy: { Override: true, ReferrerPolicy: no-referrer }
+        CustomHeadersConfig:
+          Items:
+            - Header: Permissions-Policy
+              Value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+              Override: true
+            - Header: X-Robots-Tag
+              Value: 'noindex, nofollow'
+              Override: true
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${ServiceName}: viewer page and API'
+        HttpVersion: http2and3
+        PriceClass: PriceClass_200
+        DefaultRootObject: view.html
+        Aliases: !If [HasCustomDomain, [!Ref CustomDomain], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasCustomDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt SiteOriginAccessControl.Id
+            S3OriginConfig: { OriginAccessIdentity: '' }
+          - Id: api
+            DomainName: !Select [1, !Split ['//', !GetAtt HttpApi.ApiEndpoint]]
+            CustomOriginConfig:
+              OriginProtocolPolicy: https-only
+              OriginSSLProtocols: [TLSv1.2]
+        DefaultCacheBehavior:
+          TargetOriginId: site
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          Compress: true
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6 # Managed-CachingOptimized
+          ResponseHeadersPolicyId: !Ref ViewerHeaders
+        CacheBehaviors:
+          - PathPattern: /api/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad # Managed-CachingDisabled
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac # Managed-AllViewerExceptHostHeader
+            ResponseHeadersPolicyId: !Ref ViewerHeaders
+
+Outputs:
+  PublicBaseUrl:
+    Value: !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${Distribution.DomainName}']
+  DistributionDomain:
+    Value: !GetAtt Distribution.DomainName
+  DistributionId:
+    Value: !Ref Distribution
+  FilesBucket:
+    Value: !Ref FilesBucket
+  SiteBucket:
+    Value: !Ref SiteBucket
+  SecretArn:
+    Value: !Ref ServiceSecret
+  ApiFunction:
+    Value: !Ref ApiFunction
