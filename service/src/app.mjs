@@ -241,7 +241,13 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
   return async ({ method, path, query = {}, headers, rawBody }) => {
     const result = await handle({ method, path, query, headers, rawBody });
     if (method === 'POST' && path === '/api/tickets' && query.format === 'url') {
-      return { statusCode: result.statusCode, text: result.statusCode === 200 ? result.body.viewerUrl : `error: ${result.body.error}` };
+      if (result.statusCode === 200) return { statusCode: 200, text: result.body.viewerUrl };
+      // Glide saves this reply into the column its Web Embed shows, so a refusal is also answered with a viewer link:
+      // the page then explains the problem instead of the embed loading the text "error: …". The link carries only the
+      // error code, and the real status is logged here.
+      const code = /^[a-z_]{1,40}$/.test(result.body?.error ?? '') ? result.body.error : 'internal';
+      log({ event: 'ticket_refused', status: result.statusCode, error: code });
+      return { statusCode: 200, text: `${settings.publicBaseUrl}/view.html#e=${code}` };
     }
     return result;
   };

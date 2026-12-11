@@ -109,8 +109,8 @@ test('?format=url answers with only the viewer link, as plain text (for Glide Ca
   assert.equal(ok.statusCode, 200);
   assert.match(ok.text, /^https:\/\/files\.example\.test\/view\.html#t=[\w.-]+$/);
   const bad = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url' }, headers: auth, rawBody: JSON.stringify({ email: 'a@gmail.com', fileId: FILE_A }) });
-  assert.equal(bad.statusCode, 403);
-  assert.match(bad.text, /^error: /);
+  assert.equal(bad.statusCode, 200);
+  assert.equal(bad.text, 'https://files.example.test/view.html#e=user_not_allowed');
   const json = await call('/api/tickets', { email: 'a@wootz.work', fileId: FILE_A }, auth);
   assert.equal(json.text, undefined);
   assert.ok(json.body.viewerUrl);
@@ -121,7 +121,7 @@ test('a ticket can take fileId and email from the query string (Glide Call API k
   assert.equal(res.statusCode, 200, res.text);
   assert.match(res.text, /view\.html#t=/);
   const none = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url', email: 'a@wootz.work' }, headers: auth, rawBody: '' });
-  assert.equal(none.text, 'error: no_files');
+  assert.equal(none.text, 'https://files.example.test/view.html#e=no_files');
 });
 
 test('tickets need the app secret', async () => {

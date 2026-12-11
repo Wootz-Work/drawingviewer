@@ -50,7 +50,10 @@ const MESSAGES = {
   file_not_ready: 'This file is not available yet.',
   file_not_in_session: 'Open this file from the app.',
   download_not_allowed: 'Downloading this file is not allowed.',
-  no_files: 'There is no file to show.',
+  no_files: 'This drawing is not in the secure viewer yet.',
+  bad_file_id: 'This drawing is not in the secure viewer yet.',
+  user_not_allowed: 'Your account cannot open files here.',
+  unauthorized: 'The secure viewer is not set up for this app yet.',
 };
 
 // ── state (memory only) ──────────────────────────────────────────────────────
@@ -424,8 +427,12 @@ const onFullChange = () => {
 // ── start ────────────────────────────────────────────────────────────────────
 const start = async () => {
   // Take the ticket out of the address at once, so it is not left in history or copied with the address.
-  const ticket = new URLSearchParams(location.hash.replace(/^#/, '')).get('t');
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  const ticket = params.get('t');
   history.replaceState(null, '', location.pathname);
+  // The app's server answers a refused request with a link that carries only an error code (#e=…).
+  const refused = params.get('e');
+  if (!ticket && refused) throw new ViewerError(/^[a-z_]{1,40}$/.test(refused) ? refused : 'internal');
   if (!ticket) throw new ViewerError('no_ticket');
 
   const opened = await api('session', { ticket });
@@ -564,7 +571,8 @@ window.addEventListener('beforeprint', () => clearPages());
 // Glide keeps the embed open and only swaps its address when the drawing is opened again. A change after
 // the # does not reload a page, so a fresh ticket arriving that way would never be read: reload to start over.
 window.addEventListener('hashchange', () => {
-  if (new URLSearchParams(location.hash.replace(/^#/, '')).get('t')) location.reload();
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (params.get('t') || params.get('e')) location.reload();
 });
 
 start().catch(showError);
