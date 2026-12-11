@@ -18,6 +18,7 @@ const site = createSite({
 });
 
 const API_HEADERS = { ...baseHeaders(), 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+const TEXT_HEADERS = { ...baseHeaders(), 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
 const NOT_FOUND = { statusCode: 404, headers: { ...baseHeaders(), 'content-type': 'text/plain', 'cache-control': 'no-store' }, body: 'Not found' };
 
 export const handler = async (event) => {
@@ -33,7 +34,8 @@ export const handler = async (event) => {
 
   if (path.startsWith('/api/')) {
     const rawBody = event.body ? (event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : '';
-    const result = await app({ method, path, headers, rawBody });
+    const result = await app({ method, path, query: event.queryStringParameters ?? {}, headers, rawBody });
+    if (result.text !== undefined) return { statusCode: result.statusCode, headers: TEXT_HEADERS, body: result.text };
     return { statusCode: result.statusCode, headers: API_HEADERS, body: JSON.stringify(result.body) };
   }
   return site({ method, path, headers }) ?? NOT_FOUND;

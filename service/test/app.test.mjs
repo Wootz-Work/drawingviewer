@@ -42,6 +42,7 @@ let storage;
 let clock;
 let logs;
 let call;
+let app;
 
 beforeEach(() => {
   storage = fakeStorage();
@@ -51,7 +52,7 @@ beforeEach(() => {
   storage.put('other-app', FILE_A, 'original', { contentType: 'application/pdf', size: 1, name: 'x.pdf', verified: true });
   clock = Date.UTC(2026, 11, 9, 12, 0, 0);
   logs = [];
-  const app = createApp({
+  app = createApp({
     settings,
     storage,
     getSecrets: async () => ({ signingKey: 's'.repeat(64), apps: { 'wootz-browser': APP_SECRET, 'other-app': OTHER_SECRET } }),
@@ -101,6 +102,18 @@ test('ticket → session → file link, for the signed-in user', async () => {
   assert.equal(link.body.url, `https://s3.test/wootz-browser/${FILE_A}/original?ttl=60`);
   assert.equal(link.body.contentType, 'application/pdf');
   assert.ok(logs.some((l) => l.event === 'view' && l.user === 'aniket@wootz.work' && l.file === FILE_A));
+});
+
+test('?format=url answers with only the viewer link, as plain text (for Glide Call API)', async () => {
+  const ok = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url' }, headers: auth, rawBody: JSON.stringify({ email: 'a@wootz.work', fileId: FILE_A }) });
+  assert.equal(ok.statusCode, 200);
+  assert.match(ok.text, /^https:\/\/files\.example\.test\/view\.html#t=[\w.-]+$/);
+  const bad = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url' }, headers: auth, rawBody: JSON.stringify({ email: 'a@gmail.com', fileId: FILE_A }) });
+  assert.equal(bad.statusCode, 403);
+  assert.match(bad.text, /^error: /);
+  const json = await call('/api/tickets', { email: 'a@wootz.work', fileId: FILE_A }, auth);
+  assert.equal(json.text, undefined);
+  assert.ok(json.body.viewerUrl);
 });
 
 test('tickets need the app secret', async () => {

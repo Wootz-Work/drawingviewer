@@ -229,8 +229,20 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
     },
   };
 
-  /** Handles one request: { method, path, headers (lower-case), rawBody } → { statusCode, body }. */
-  return async ({ method, path, headers, rawBody }) => {
+  /**
+   * Handles one request: { method, path, query, headers (lower-case), rawBody } → { statusCode, body } or, for
+   * POST /api/tickets?format=url, { statusCode, text }: only the viewer link as plain text, because Glide's Call API
+   * stores the whole response body in one column and the link can then be used as it is.
+   */
+  return async ({ method, path, query = {}, headers, rawBody }) => {
+    const result = await handle({ method, path, headers, rawBody });
+    if (method === 'POST' && path === '/api/tickets' && query.format === 'url') {
+      return { statusCode: result.statusCode, text: result.statusCode === 200 ? result.body.viewerUrl : `error: ${result.body.error}` };
+    }
+    return result;
+  };
+
+  async function handle({ method, path, headers, rawBody }) {
     const route = routes[`${method} ${path}`];
     try {
       if (!route) throw new HttpError(404, 'not_found', 'Not found');
@@ -250,5 +262,5 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
       log({ event: 'error', path, message: error?.message, stack: error?.stack });
       return { statusCode: 500, body: { error: 'internal', message: 'Something went wrong' } };
     }
-  };
+  }
 };
