@@ -112,10 +112,14 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
   };
 
   const routes = {
-    'POST /api/tickets': async ({ headers, body }) => {
+    // Values may also come in the query string: Glide's Call API builds key/value query rows from columns, but its
+    // body box takes either typed text or one column, so a JSON body with two column values is awkward to build there.
+    'POST /api/tickets': async ({ headers, body: json, query }) => {
+      const pick = (key) => json[key] ?? query[key];
+      const body = { email: pick('email'), fileIds: pick('fileIds') ?? pick('fileId'), userId: pick('userId'), allowDownload: pick('allowDownload') };
       const app = await requireApp(headers);
       const email = checkUser(body.email);
-      const fileIds = parseFileIds(body.fileIds ?? body.fileId);
+      const fileIds = parseFileIds(body.fileIds);
       if (fileIds.length === 0) throw new HttpError(400, 'no_files', 'fileIds is required');
       if (fileIds.length > settings.maxFilesPerTicket) {
         throw new HttpError(400, 'too_many_files', `At most ${settings.maxFilesPerTicket} files per ticket`);
@@ -235,14 +239,14 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
    * stores the whole response body in one column and the link can then be used as it is.
    */
   return async ({ method, path, query = {}, headers, rawBody }) => {
-    const result = await handle({ method, path, headers, rawBody });
+    const result = await handle({ method, path, query, headers, rawBody });
     if (method === 'POST' && path === '/api/tickets' && query.format === 'url') {
       return { statusCode: result.statusCode, text: result.statusCode === 200 ? result.body.viewerUrl : `error: ${result.body.error}` };
     }
     return result;
   };
 
-  async function handle({ method, path, headers, rawBody }) {
+  async function handle({ method, path, query, headers, rawBody }) {
     const route = routes[`${method} ${path}`];
     try {
       if (!route) throw new HttpError(404, 'not_found', 'Not found');
@@ -256,7 +260,7 @@ export const createApp = ({ settings, getSecrets, storage, log = (entry) => cons
         }
       }
       if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'bad_json', 'Body must be a JSON object');
-      return { statusCode: 200, body: await route({ headers, body }) };
+      return { statusCode: 200, body: await route({ headers, body, query }) };
     } catch (error) {
       if (error instanceof HttpError) return { statusCode: error.statusCode, body: { error: error.code, message: error.message } };
       log({ event: 'error', path, message: error?.message, stack: error?.stack });

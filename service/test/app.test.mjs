@@ -116,6 +116,14 @@ test('?format=url answers with only the viewer link, as plain text (for Glide Ca
   assert.ok(json.body.viewerUrl);
 });
 
+test('a ticket can take fileId and email from the query string (Glide Call API key/value rows)', async () => {
+  const res = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url', fileId: ` ${FILE_A.toUpperCase()} `, email: 'A@Wootz.work' }, headers: auth, rawBody: '' });
+  assert.equal(res.statusCode, 200, res.text);
+  assert.match(res.text, /view\.html#t=/);
+  const none = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url', email: 'a@wootz.work' }, headers: auth, rawBody: '' });
+  assert.equal(none.text, 'error: no_files');
+});
+
 test('tickets need the app secret', async () => {
   const res = await call('/api/tickets', { email: 'a@wootz.work', fileIds: [FILE_A] }, { authorization: 'Bearer wrong' });
   assert.equal(res.statusCode, 401);
