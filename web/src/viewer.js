@@ -561,4 +561,10 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('beforeprint', () => clearPages());
 
+// Glide keeps the embed open and only swaps its address when the drawing is opened again. A change after
+// the # does not reload a page, so a fresh ticket arriving that way would never be read: reload to start over.
+window.addEventListener('hashchange', () => {
+  if (new URLSearchParams(location.hash.replace(/^#/, '')).get('t')) location.reload();
+});
+
 start().catch(showError);
