@@ -19,4 +19,6 @@ export const readSettings = (env = process.env) => ({
   uploadUrlTtlSeconds: int(env.UPLOAD_URL_TTL_SECONDS, 300),
   maxUploadBytes: int(env.MAX_UPLOAD_BYTES, 50 * 1024 * 1024),
   maxFilesPerTicket: int(env.MAX_FILES_PER_TICKET, 50),
+  browseTtlSeconds: int(env.BROWSE_TTL_SECONDS, 8 * 3600),
+  maxThumbBytes: int(env.MAX_THUMB_BYTES, 2 * 1024 * 1024),
 });

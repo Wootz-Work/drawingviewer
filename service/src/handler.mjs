@@ -23,6 +23,8 @@ const NOT_FOUND = { statusCode: 404, headers: { ...baseHeaders(), 'content-type'
 
 export const handler = async (event) => {
   const headers = Object.fromEntries(Object.entries(event.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+  // Function URLs (payload 2.0) hand cookies over separately.
+  if (Array.isArray(event.cookies) && event.cookies.length) headers.cookie = event.cookies.join('; ');
   const method = event.requestContext?.http?.method ?? 'GET';
   const path = event.rawPath ?? '/';
 
@@ -36,7 +38,9 @@ export const handler = async (event) => {
     const rawBody = event.body ? (event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body) : '';
     const result = await app({ method, path, query: event.queryStringParameters ?? {}, headers, rawBody });
     if (result.text !== undefined) return { statusCode: result.statusCode, headers: TEXT_HEADERS, body: result.text };
-    return { statusCode: result.statusCode, headers: API_HEADERS, body: JSON.stringify(result.body) };
+    const out = { statusCode: result.statusCode, headers: API_HEADERS, body: JSON.stringify(result.body) };
+    if (result.cookies) out.cookies = result.cookies;
+    return out;
   }
   return site({ method, path, headers }) ?? NOT_FOUND;
 };

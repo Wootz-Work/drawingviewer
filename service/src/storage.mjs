@@ -2,6 +2,8 @@
 //
 // Layout:  files/<app>/<fileId>/original      the uploaded file (metadata: name, uploaded-by; ContentType)
 //          files/<app>/<fileId>/preview.pdf   Word / Excel preview (phase 2)
+//          files/<app>/<fileId>/thumb          small picture of page 1 (WebP/PNG/JPEG), made by the uploader page
+//          files/<app>/_meta/…                 small JSON records: link → file id index, version lists of tickets
 //
 // Tags on the original:
 //   verified=true   set by /api/uploads/complete once the bytes were checked; nothing unverified is ever served
@@ -22,6 +24,13 @@ const APP_ID = /^[a-z0-9][a-z0-9-]{1,40}$/;
 export const fileKey = (app, fileId, part = 'original') => {
   if (!APP_ID.test(app)) throw new Error('Invalid app id');
   return `files/${app}/${fileId}/${part}`;
+};
+
+const META_PATH = /^[a-z]+\/[A-Za-z0-9_-]{8,80}$/;
+export const metaKey = (app, path) => {
+  if (!APP_ID.test(app)) throw new Error('Invalid app id');
+  if (!META_PATH.test(path)) throw new Error('Invalid meta path');
+  return `files/${app}/_meta/${path}.json`;
 };
 
 const isNotFound = (error) => error?.name === 'NotFound' || error?.name === 'NoSuchKey' || error?.$metadata?.httpStatusCode === 404;
@@ -50,6 +59,7 @@ export const createStorage = ({ bucket, region, client = new S3Client({ region }
         size: head.ContentLength ?? 0,
         name: decodeName(head.Metadata?.name),
         uploadedBy: head.Metadata?.uploadedby ?? '',
+        source: head.Metadata?.source ?? '',
         lastModified: head.LastModified?.toISOString?.() ?? null,
       };
     } catch (error) {
@@ -107,17 +117,19 @@ export const createStorage = ({ bucket, region, client = new S3Client({ region }
    * A link that CREATES a new file of exactly `size` bytes of `contentType`, for `ttlSeconds`. It can never replace a
    * file (If-None-Match: *), so nothing can be swapped in after /api/uploads/complete has checked the bytes.
    */
-  const signedUploadUrl = async ({ app, fileId, contentType, size, name, uploadedBy, ttlSeconds }) => {
+  const signedUploadUrl = async ({ app, fileId, part = 'original', contentType, size, name, uploadedBy, source, ttlSeconds }) => {
+    const metadata = { name: encodeURIComponent(name ?? ''), uploadedby: uploadedBy ?? '' };
+    if (source) metadata.source = source; // sha256 of the public link a migrated file came from
     const url = await getSignedUrl(
       client,
       new PutObjectCommand({
         Bucket: bucket,
-        Key: fileKey(app, fileId),
+        Key: fileKey(app, fileId, part),
         ContentType: contentType,
         ContentLength: size,
         IfNoneMatch: '*',
         // The metadata travels in the signed query string (the presigner moves x-amz-* headers there).
-        Metadata: { name: encodeURIComponent(name), uploadedby: uploadedBy },
+        Metadata: metadata,
       }),
       { expiresIn: ttlSeconds, signableHeaders: new Set(['content-type', 'content-length', 'if-none-match']) },
     );
@@ -125,13 +137,30 @@ export const createStorage = ({ bucket, region, client = new S3Client({ region }
     return { url, headers: { 'Content-Type': contentType, 'If-None-Match': '*' } };
   };
 
-  /** The first `bytes` bytes of a file. */
-  const readHead = async (app, fileId, bytes = 1024) => {
-    const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: fileKey(app, fileId), Range: `bytes=0-${bytes - 1}` }));
+  /** The first `bytes` bytes of a file (or of one of its parts). */
+  const readHead = async (app, fileId, bytes = 1024, part = 'original') => {
+    const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: fileKey(app, fileId, part), Range: `bytes=0-${bytes - 1}` }));
     return Buffer.from(await res.Body.transformToByteArray());
   };
 
-  const deleteFile = (app, fileId) => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: fileKey(app, fileId) }));
+  const deleteFile = (app, fileId, part = 'original') => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: fileKey(app, fileId, part) }));
 
-  return { headFile, fileStatus, markVerified, signedReadUrl, signedUploadUrl, readHead, deleteFile };
+  /** A small JSON record under files/<app>/_meta/. */
+  const putMeta = (app, path, value) =>
+    client.send(
+      new PutObjectCommand({ Bucket: bucket, Key: metaKey(app, path), Body: JSON.stringify(value), ContentType: 'application/json' }),
+    );
+
+  /** The JSON record, or null when there is none. */
+  const getMeta = async (app, path) => {
+    try {
+      const res = await client.send(new GetObjectCommand({ Bucket: bucket, Key: metaKey(app, path) }));
+      return JSON.parse(await res.Body.transformToString());
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  };
+
+  return { headFile, fileStatus, markVerified, signedReadUrl, signedUploadUrl, readHead, deleteFile, putMeta, getMeta };
 };

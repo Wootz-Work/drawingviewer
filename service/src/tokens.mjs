@@ -3,7 +3,8 @@
 // passed off as a session or the other way round.
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
-export const TOKEN_TYPES = ['ticket', 'session'];
+// browse: the longer sign-in kept in a cookie, only for small previews (thumbnails) of the app's files.
+export const TOKEN_TYPES = ['ticket', 'session', 'browse'];
 
 export class TokenError extends Error {
   constructor(message) {

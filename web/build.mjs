@@ -11,7 +11,7 @@ const vendor = join(dist, 'vendor', 'pdfjs');
 rmSync(dist, { recursive: true, force: true });
 mkdirSync(vendor, { recursive: true });
 
-for (const file of ['view.html', 'viewer.js', 'viewer.css']) cpSync(join(root, 'src', file), join(dist, file));
+for (const file of ['view.html', 'viewer.js', 'viewer.css', 'upload.html', 'upload.js', 'thumb.html', 'thumb.js']) cpSync(join(root, 'src', file), join(dist, file));
 
 // The legacy build also runs on older phone browsers.
 cpSync(join(pdfjs, 'legacy', 'build', 'pdf.min.mjs'), join(vendor, 'pdf.min.mjs'));
