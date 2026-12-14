@@ -1,0 +1,180 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Wootz file service (lean): one private file bucket, one Lambda that serves the viewer page and the
+  ticket/session API on its Function URL, one secret. Deploy with scripts/deploy.sh (it uploads the code).
+
+Parameters:
+  ServiceName:
+    Type: String
+    Default: wootz-files
+    AllowedPattern: '^[a-z0-9-]{3,30}$'
+  FrameAncestors:
+    Type: String
+    Default: https://wootz-browser.glide.page https://go.glideapps.com
+    Description: Space-separated origins allowed to show the viewer in a frame (the Glide app's address).
+  AllowedEmailDomains:
+    Type: String
+    Default: wootz.work
+    Description: Comma-separated email domains whose users may view files.
+  MaxConcurrency:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: Most requests handled at once (caps cost if someone floods the address).
+
+Resources:
+  FilesBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      # Fixed name: the function and its role name it as text, so the bucket can depend on the function's URL.
+      BucketName: !Sub '${ServiceName}-${AWS::AccountId}'
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: tidy
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+            NoncurrentVersionExpiration: { NoncurrentDays: 90 }
+      # Only our own page (the Function URL origin) may read files or upload (create-only PUT).
+      CorsConfiguration:
+        CorsRules:
+          - AllowedMethods: [GET, HEAD]
+            AllowedOrigins: [!Sub ['https://${Host}', { Host: !Select [2, !Split ['/', !GetAtt FunctionUrl.FunctionUrl]] }]]
+            AllowedHeaders: ['*']
+            MaxAge: 600
+          - AllowedMethods: [PUT]
+            AllowedOrigins: [!Sub ['https://${Host}', { Host: !Select [2, !Split ['/', !GetAtt FunctionUrl.FunctionUrl]] }]]
+            AllowedHeaders: [content-type, if-none-match]
+            MaxAge: 600
+
+  FilesBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FilesBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt FilesBucket.Arn, !Sub '${FilesBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } }
+
+  # { "signingKey": "...", "apps": { "<app>": "<secret>" } }. Apps are added with scripts/add-app.sh.
+  ServiceSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${ServiceName}/service'
+      Description: Token signing key and per-app secrets of the Wootz file service.
+      GenerateSecretString:
+        SecretStringTemplate: '{"apps":{}}'
+        GenerateStringKey: signingKey
+        PasswordLength: 64
+        ExcludePunctuation: true
+
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: files
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:GetObjectTagging, s3:PutObjectTagging]
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ServiceName}-${AWS::AccountId}/files/*'
+              # Without ListBucket, S3 answers 403 instead of 404 for a missing file.
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${ServiceName}-${AWS::AccountId}'
+                Condition: { StringLike: { 's3:prefix': ['files/*'] } }
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref ServiceSecret
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${ServiceName}-api'
+      RetentionInDays: 365
+
+  ApiFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ApiLogGroup
+    Properties:
+      FunctionName: !Sub '${ServiceName}-api'
+      Runtime: nodejs22.x
+      Architectures: [arm64]
+      # Placeholder until scripts/deploy.sh uploads the real package (index.mjs + site/). Later stack updates
+      # leave the uploaded code alone because this text does not change.
+      Handler: index.handler
+      Code:
+        ZipFile: |
+          exports.handler = async () => ({ statusCode: 503, body: 'Not deployed yet: run scripts/deploy.sh' });
+      MemorySize: 512
+      Timeout: 10
+      ReservedConcurrentExecutions: !Ref MaxConcurrency
+      Role: !GetAtt ApiRole.Arn
+      Environment:
+        Variables:
+          FILES_BUCKET: !Sub '${ServiceName}-${AWS::AccountId}'
+          SECRET_ARN: !Ref ServiceSecret
+          ALLOWED_EMAIL_DOMAINS: !Ref AllowedEmailDomains
+          FRAME_ANCESTORS: !Ref FrameAncestors
+          # No PUBLIC_BASE_URL: the function uses its own Function URL address.
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !Ref ApiFunction
+      AuthType: NONE # callers are checked by the app secret, tickets and sessions inside the function
+      InvokeMode: BUFFERED
+
+  # A public Function URL needs both permissions (InvokeFunction only for calls that come through the URL).
+  FunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      FunctionName: !Ref ApiFunction
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+
+  FunctionInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ApiFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+
+Outputs:
+  PublicBaseUrl:
+    Value: !Sub ['https://${Host}', { Host: !Select [2, !Split ['/', !GetAtt FunctionUrl.FunctionUrl]] }]
+  FilesBucket:
+    Value: !Ref FilesBucket
+  SecretArn:
+    Value: !Ref ServiceSecret
+  ApiFunction:
+    Value: !Ref ApiFunction

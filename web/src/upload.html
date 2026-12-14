@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Upload drawing</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="viewer.css">
+  <script type="module" src="upload.js"></script>
+</head>
+<body>
+  <section class="doc up-doc" aria-label="Upload a drawing">
+    <div class="bar"><span class="name">Upload new drawing</span><span class="spacer"></span><span class="who" id="who"></span></div>
+    <div class="up-body">
+      <p class="up-msg" id="msg">Opening…</p>
+      <div id="form" hidden>
+        <label class="drop" id="drop">
+          <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.doc,.docx,.xls,.xlsx">
+          <span id="drop-text"><b>Choose a file</b> or drop it here<br><span class="faint">PDF, image, Word or Excel, up to 50 MB</span></span>
+        </label>
+        <div class="up-actions">
+          <button class="btn primary" id="go" type="button" disabled>Upload</button>
+        </div>
+        <div class="progress" id="progress" hidden><div id="bar"></div></div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

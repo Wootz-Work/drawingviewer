@@ -1,0 +1,17 @@
+{
+  "name": "wootz-files-service",
+  "private": true,
+  "type": "module",
+  "description": "API of the Wootz file service: tickets, sessions and short-lived S3 links. AWS SDK v3 comes with the Lambda Node.js runtime.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@aws-sdk/client-s3": "3.1188.0",
+    "@aws-sdk/client-secrets-manager": "3.1188.0",
+    "@aws-sdk/s3-request-presigner": "3.1188.0"
+  }
+}
