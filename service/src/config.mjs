@@ -1,7 +1,7 @@
 // The secrets from Secrets Manager (read once per container).
 //
 // The secret is JSON: { "signingKey": "<64+ random chars>", "apps": { "wootz-browser": "<app secret>", ... },
-//                      "glide": { "wootz-browser": { "token", "appId", "table", "uploadColumn" } } }   (glide: optional)
+//                      "glide": { "wootz-browser": { "token", "appId", "table", "uploadColumn", "drawingRowColumn"? } } }   (glide: optional)
 import { GetSecretValueCommand, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 
 const CACHE_MS = 5 * 60 * 1000; // a newly added app works within 5 minutes, no redeploy
@@ -24,6 +24,9 @@ export const loadSecrets = async ({ secretArn, region }, client = new SecretsMan
       ([, g]) => g && ['token', 'appId', 'table', 'uploadColumn'].every((k) => typeof g[k] === 'string' && g[k].length > 0),
     ),
   );
+  for (const g of Object.values(glide)) {
+    if (typeof g.drawingRowColumn !== 'string' || g.drawingRowColumn.length === 0) delete g.drawingRowColumn;
+  }
   cached = { signingKey: parsed.signingKey, apps, glide };
   cachedAt = Date.now();
   return cached;

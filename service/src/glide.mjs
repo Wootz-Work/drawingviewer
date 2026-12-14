@@ -1,7 +1,7 @@
 // Writes values back into a Glide table row through the Glide API (Business plan and up), e.g. the new file id after
 // an upload. The API token stays in our Secrets Manager secret, never in Glide.
 //
-// Secret: "glide": { "<app>": { "token": "…", "appId": "…", "table": "native-table-…", "uploadColumn": "<column id>" } }
+// Secret: "glide": { "<app>": { "token": "…", "appId": "…", "table": "native-table-…", "uploadColumn": "<column id>", "drawingRowColumn": "<column id>" (optional) } }
 // (appId, table and column ids are what Glide's Data Editor → "Show API" shows for the table.)
 const ENDPOINT = 'https://api.glideapp.io/api/function/mutateTables';
 

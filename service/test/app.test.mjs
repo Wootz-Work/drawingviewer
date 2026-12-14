@@ -452,6 +452,24 @@ test('uploader: start → put → thumb → finish writes the file id into the G
   assert.ok(storage.files.get(`wootz-browser/${id}/thumb`), 'a real picture is kept');
 });
 
+test('uploader: drawingRowId is written next to the file id; without it the column is cleared', async () => {
+  secrets.glide['wootz-browser'] = { token: 'tok', appId: 'APP', table: 'native-table-users', uploadColumn: 'colX', drawingRowColumn: 'colD' };
+  const run = async (query) => {
+    const t = await app({ method: 'POST', path: '/api/tickets', query: { format: 'url', purpose: 'upload', rowId: 'user-row-7', email: 'aniket@wootz.work', ...query }, headers: auth });
+    const session = (await call('/api/session', { ticket: t.text.split('#t=')[1] })).body.session;
+    const id = (await call('/api/upload/start', { session, fileName: 'a.pdf', size: 10 })).body.fileId;
+    storage.put('wootz-browser', id, 'original', { ...storage.files.get(`wootz-browser/${id}/pending-original`), bytes: PDF_BYTES });
+    assert.equal((await call('/api/upload/finish', { session, fileId: id })).body.savedToApp, true);
+    return { id, values: glideCalls.at(-1).values };
+  };
+  const a = await run({ drawingRowId: 'drawing-row-42' });
+  assert.deepEqual(a.values, { colX: a.id, colD: 'drawing-row-42' });
+  const b = await run({});
+  assert.deepEqual(b.values, { colX: b.id, colD: '' });
+  const bad = await app({ method: 'POST', path: '/api/tickets', query: { purpose: 'upload', rowId: 'user-row-7', drawingRowId: 'bad id!', email: 'aniket@wootz.work' }, headers: auth });
+  assert.equal(bad.statusCode, 400);
+});
+
 test('uploader: without Glide settings the file is kept and the page is told', async () => {
   const session = await uploadSessionFor();
   const start = await call('/api/upload/start', { session, fileName: 'a.pdf', size: 10 });

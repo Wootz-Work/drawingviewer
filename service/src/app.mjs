@@ -230,8 +230,13 @@ export const createApp = ({
       if (String(pick('purpose') ?? '') === 'upload') {
         const rowId = String(pick('rowId') ?? '').trim();
         if (!ROW_ID.test(rowId)) throw new HttpError(400, 'no_row', 'rowId (the row to write the file id into) is required');
-        const { token, payload } = await issue('ticket', { app, sub: email, uid: userId, pur: 'upload', row: rowId, files: [] }, settings.ticketTtlSeconds);
-        log({ event: 'ticket', purpose: 'upload', app, user: email, uid: userId, row: rowId, jti: payload.jti });
+        // Optional: the drawing this upload is for. Written next to the file id so the app copies the file only
+        // into that drawing, never into another one the user opens before submitting.
+        const drawingRowId = String(pick('drawingRowId') ?? '').trim();
+        if (drawingRowId && !ROW_ID.test(drawingRowId)) throw new HttpError(400, 'bad_drawing_row', 'drawingRowId is not a row id');
+        const claims = { app, sub: email, uid: userId, pur: 'upload', row: rowId, ...(drawingRowId ? { drow: drawingRowId } : {}), files: [] };
+        const { token, payload } = await issue('ticket', claims, settings.ticketTtlSeconds);
+        log({ event: 'ticket', purpose: 'upload', app, user: email, uid: userId, row: rowId, drawingRow: drawingRowId || undefined, jti: payload.jti });
         return { ticket: token, viewerUrl: `${settings.publicBaseUrl}/upload.html#t=${token}`, expiresAt: new Date(payload.exp * 1000).toISOString() };
       }
 
@@ -278,7 +283,7 @@ export const createApp = ({
       if (ticket.pur === 'upload') {
         const { token, payload } = await issue(
           'session',
-          { app: ticket.app, sub: ticket.sub, uid: ticket.uid, pur: 'upload', row: ticket.row, files: [], tkt: ticket.jti },
+          { app: ticket.app, sub: ticket.sub, uid: ticket.uid, pur: 'upload', row: ticket.row, ...(ticket.drow ? { drow: ticket.drow } : {}), files: [], tkt: ticket.jti },
           settings.sessionTtlSeconds,
         );
         log({ event: 'session', purpose: 'upload', app: ticket.app, user: ticket.sub, ticket: ticket.jti, session: payload.jti });
@@ -452,14 +457,17 @@ export const createApp = ({
       if (!g) reason = 'glide_not_configured';
       else {
         try {
-          await glide.setColumns({ token: g.token, appId: g.appId, table: g.table, rowId: session.row, values: { [g.uploadColumn]: fileId } });
+          const values = { [g.uploadColumn]: fileId };
+          // Always written when configured (empty when the ticket named no drawing), so an older value never matches.
+          if (g.drawingRowColumn) values[g.drawingRowColumn] = session.drow ?? '';
+          await glide.setColumns({ token: g.token, appId: g.appId, table: g.table, rowId: session.row, values });
           savedToApp = true;
         } catch (error) {
           reason = 'glide_write_failed';
           log({ event: 'glide_write_failed', app: session.app, row: session.row, file: fileId, message: error?.message });
         }
       }
-      log({ event: 'upload_done', app: session.app, user: session.sub, file: fileId, size: head.size, row: session.row, savedToApp });
+      log({ event: 'upload_done', app: session.app, user: session.sub, file: fileId, size: head.size, row: session.row, drawingRow: session.drow, savedToApp });
       return { ...(await servableFile(session.app, fileId)), savedToApp, reason };
     },
 
